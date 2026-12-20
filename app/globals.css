@@ -1,0 +1,302 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#dcdcdc, #161616);
+  --surface: light-dark(#e8e8e8, #1d1d1d);
+  --ink: light-dark(#1c1c1c, #ededed);
+  --muted: light-dark(#595959, #adadad);
+  --line: light-dark(#8a8a8a, #707070);
+  --hover: light-dark(#d8d8d8, #333333);
+  --accent: light-dark(#0b62d6, #7db5ff);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    15px/1.5 'Pretendard',
+    'Apple SD Gothic Neo',
+    'Malgun Gothic',
+    system-ui,
+    sans-serif;
+  word-break: keep-all;
+}
+
+.editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  align-items: start;
+  gap: 24px;
+  min-height: 100dvh;
+  padding: 24px;
+}
+
+main {
+  display: flex;
+  height: calc(100dvh - 48px);
+  /* 선택 테두리와 핸들이 잘리지 않을 여백 */
+  padding: 10px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+main.panning,
+main.panning * {
+  cursor: grabbing;
+}
+
+.stage {
+  position: relative;
+  flex: none;
+  margin: auto;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.stage img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mask,
+.frame {
+  position: absolute;
+}
+
+.mask {
+  pointer-events: none;
+}
+
+.frame {
+  cursor: move;
+}
+
+.frame.selected {
+  z-index: 1;
+  outline: 2px solid #0b62d6;
+  box-shadow: 0 0 0 3px #ffffff;
+}
+
+/* 작은 범위도 안쪽을 잡아 옮길 수 있게 핸들을 바깥에 둔다. */
+.handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  border: 1px solid #0b62d6;
+  background: #ffffff;
+  transform: translate(-50%, -50%);
+}
+
+.handle.nw,
+.handle.n,
+.handle.ne {
+  top: -5px;
+}
+
+.handle.se,
+.handle.s,
+.handle.sw {
+  top: calc(100% + 5px);
+}
+
+.handle.nw,
+.handle.w,
+.handle.sw {
+  left: -5px;
+}
+
+.handle.ne,
+.handle.e,
+.handle.se {
+  left: calc(100% + 5px);
+}
+
+.handle.nw,
+.handle.se {
+  z-index: 1;
+  cursor: nwse-resize;
+}
+
+.handle.ne,
+.handle.sw {
+  z-index: 1;
+  cursor: nesw-resize;
+}
+
+.handle.n,
+.handle.s {
+  cursor: ns-resize;
+}
+
+.handle.e,
+.handle.w {
+  cursor: ew-resize;
+}
+
+aside {
+  position: sticky;
+  top: 24px;
+  display: grid;
+  gap: 16px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+.row {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 8px;
+}
+
+button,
+input[type='color'] {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+button:disabled,
+input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.primary {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 600;
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--ink);
+  opacity: 0.85;
+}
+
+.empty {
+  flex: 1;
+  border-style: dashed;
+  font-size: 18px;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+fieldset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+legend {
+  float: left;
+  padding: 0;
+  font-weight: 600;
+}
+
+ul {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-height: 88px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+li button {
+  width: 40px;
+  min-height: 38px;
+  margin-left: auto;
+  border: 0;
+  font-size: 18px;
+}
+
+.swatch {
+  width: 40px;
+  height: 100%;
+  border-radius: 3px 0 0 3px;
+}
+
+label {
+  display: grid;
+  grid-template-columns: 1fr auto;
+}
+
+output {
+  font-variant-numeric: tabular-nums;
+}
+
+input[type='range'] {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+[role='status'] {
+  min-height: 21px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+@media (max-width: 720px) {
+  .editor {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+  }
+
+  aside {
+    position: static;
+  }
+
+  main {
+    height: 70dvh;
+  }
+}
