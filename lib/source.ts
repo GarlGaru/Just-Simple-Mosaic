@@ -1,7 +1,8 @@
+import { isAnimated } from './animation'
 import { MAX_BYTES, sniff } from './format'
 import { toBlob } from './mask'
 
-async function decode(url: string) {
+export async function decode(url: string) {
   const image = new Image()
   image.src = url
   await image.decode().catch(() => {
@@ -10,7 +11,7 @@ async function decode(url: string) {
   return image
 }
 
-/** PNG는 그대로 두고 다른 형식은 원본 해상도의 PNG로 바꾼다. EXIF 방향은 그릴 때 반영된다. */
+/** 첫 장면을 원본 해상도의 PNG로 바꾼다. */
 async function toPng(file: File) {
   const url = URL.createObjectURL(file)
   try {
@@ -25,21 +26,21 @@ async function toPng(file: File) {
   }
 }
 
-/** 편집과 합성에 쓸 PNG를 연다. type은 입력 파일의 형식이다. */
-export async function readSource(file: File) {
-  const type = sniff(new Uint8Array(await file.slice(0, 16).arrayBuffer()))
+/**
+ * 편집과 합성에 쓸 이미지를 연다. 움직이는 이미지만 첫 장면의 PNG로 바꾸고 나머지는 원본을 그대로 쓴다.
+ * type은 입력 파일의 형식이며 바꾼 뒤의 형식과 다를 수 있다.
+ */
+export async function readSource(input: File) {
+  if (input.size > MAX_BYTES) throw new Error('파일은 100MB까지 열 수 있습니다.')
+  const bytes = new Uint8Array(await input.arrayBuffer())
+  const type = sniff(bytes)
   if (!type) throw new Error('PNG, JPEG, WebP, GIF, AVIF, BMP만 열 수 있습니다.')
-  const isPng = type === 'image/png'
-  const png = isPng ? file : await toPng(file)
-  if (png.size > MAX_BYTES)
-    throw new Error(
-      isPng
-        ? '파일은 100MB까지 열 수 있습니다.'
-        : 'PNG로 변환한 크기가 100MB를 넘어 열 수 없습니다.'
-    )
-  const url = URL.createObjectURL(png)
+  const animated = isAnimated(bytes)
+  const file = animated ? await toPng(input) : input
+  if (file.size > MAX_BYTES) throw new Error('첫 장면의 크기가 100MB를 넘어 열 수 없습니다.')
+  const url = URL.createObjectURL(file)
   try {
-    return { type, png, url, image: await decode(url) }
+    return { type, animated, file, url, image: await decode(url) }
   } catch (error) {
     URL.revokeObjectURL(url)
     throw error

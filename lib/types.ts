@@ -11,6 +11,8 @@ export interface Region extends Rect {
   colors: string[]
   size: number
   seed: number
+  /** 색을 자동으로 뽑는지 여부. 사용자가 색을 바꾸면 꺼진다. */
+  auto: boolean
 }
 
 declare global {

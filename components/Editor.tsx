@@ -12,13 +12,24 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from 'react'
+import Help from '@/components/Help'
 import MaskCanvas from '@/components/MaskCanvas'
 import { pastedName } from '@/lib/format'
 import { moveRect, rectFromPoints, resizeRect, type Point } from '@/lib/geometry'
+import {
+  beginStep,
+  edit,
+  EMPTY_HISTORY,
+  endStep,
+  redo,
+  reseed,
+  undo,
+  type History,
+} from '@/lib/history'
 import { createMask, MAX_COLORS, newSeed, toBlob } from '@/lib/mask'
 import { detectColors } from '@/lib/palette'
 import { createSaver, type Saver, type SaveStatus } from '@/lib/saver'
-import { readSource } from '@/lib/source'
+import { decode, readSource } from '@/lib/source'
 import type { Rect, Region } from '@/lib/types'
 
 interface Doc {
@@ -31,6 +42,12 @@ interface Doc {
   width: number
   height: number
   saver: Saver
+}
+
+/** 열거나 복원한 작업. rev와 history는 임시 폴더에 저장되어 있는 내용이다. */
+interface Opened extends Omit<Doc, 'saver'> {
+  rev: number
+  history: History
 }
 
 interface Drag {
@@ -52,6 +69,10 @@ const MIN_ZOOM = 0.25
 const MAX_ZOOM = 10
 /** 휠 한 칸(deltaY 100)에 1.15배 */
 const ZOOM_SPEED = Math.log(1.15) / 100
+/** 확대·축소 버튼 한 번의 배율 */
+const ZOOM_STEP = 1.25
+/** 조각 크기 슬라이더의 값을 바꾸는 키 */
+const SLIDER_KEYS = /^(Arrow|Page|Home$|End$)/
 const EXTENSION: Record<string, string> = { 'image/jpeg': 'jpg', 'image/webp': 'webp' }
 const SAVE_TEXT: Record<SaveStatus, string> = {
   saving: '임시 저장 중',
@@ -62,16 +83,69 @@ const SAVE_TEXT: Record<SaveStatus, string> = {
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve))
 const noSubscribe = () => () => {}
 
+const ICONS = {
+  undo: 'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',
+  redo: 'm15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3',
+  zoomIn: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM20 20l-4.8-4.8M11 8.5v5M8.5 11h5',
+  zoomOut: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM20 20l-4.8-4.8M8.5 11h5',
+  zoomReset: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
+}
+
+interface IconButtonProps {
+  icon: keyof typeof ICONS
+  label: string
+  disabled: boolean
+  onClick?: () => void
+}
+
+function IconButton({ icon, label, disabled, onClick }: IconButtonProps) {
+  return (
+    <button
+      type="button"
+      className="icon"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d={ICONS[icon]} />
+      </svg>
+    </button>
+  )
+}
+
+/** 임시 폴더에 있는 작업을 불러온다. 없으면 null이다. */
+async function loadJob(signal: AbortSignal): Promise<Opened | null> {
+  const response = await fetch('/api/jobs', { signal })
+  const { job, error } = await response.json()
+  if (!response.ok) throw new Error(error)
+  if (!job) return null
+
+  const { id, name, type, width, height, rev, regions: present, past, future } = job
+  const source = await fetch(`/api/jobs/${id}/image`, { signal })
+  if (!source.ok) throw new Error((await source.json()).error)
+  const url = URL.createObjectURL(await source.blob())
+  try {
+    const image = await decode(url)
+    signal.throwIfAborted()
+    return { id, name, type, url, image, width, height, rev, history: { past, present, future } }
+  } catch (error) {
+    URL.revokeObjectURL(url)
+    throw error
+  }
+}
+
 export default function Editor() {
   const [doc, setDoc] = useState<Doc | null>(null)
-  const [regions, setRegions] = useState<Region[]>([])
+  const [history, setHistory] = useState(EMPTY_HISTORY)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [saveState, setSaveState] = useState<{ id: string; status: SaveStatus } | null>(null)
   const [message, setMessage] = useState('')
-  const [busy, setBusy] = useState(false)
+  /** 처음에는 이전 작업을 확인하는 중이다. */
+  const [busy, setBusy] = useState(true)
   const [picking, setPicking] = useState(false)
   const [manual, setManual] = useState('#2f6f73')
-  const [exported, setExported] = useState<Region[] | null>(null)
   /** 화면 너비에 맞춘 크기를 1로 둔 배율 */
   const [zoom, setZoom] = useState(1)
   const [viewWidth, setViewWidth] = useState(0)
@@ -86,22 +160,24 @@ export default function Editor() {
   const viewport = useRef<HTMLElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const zoomTarget = useRef(1)
-  /** 확대·축소 뒤 커서 아래에 다시 둘 이미지 위치(0~1)와 커서 좌표 */
+  /** 확대·축소 뒤 같은 자리에 다시 둘 이미지 위치(0~1)와 화면 좌표 */
   const anchor = useRef<{ x: number; y: number; clientX: number; clientY: number } | null>(null)
   const drag = useRef<Drag | null>(null)
   /** 휠 버튼으로 끌기 시작한 커서 좌표와 스크롤 위치 */
   const pan = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
   const lastStyle = useRef({ colors: [] as string[], size: 10 })
-  /** 색을 자동으로 뽑는 범위의 ID. 사용자가 색을 바꾸면 빠진다. */
-  const autoColor = useRef(new Set<string>())
   const frame = useRef(0)
 
+  const regions = history.present
   const selected = regions.find((region) => region.id === selectedId)
-  const unsaved = regions.length > 0 && regions !== exported
+  const status = doc && saveState?.id === doc.id ? saveState.status : 'saved'
+  const saveText = doc && saveState?.id === doc.id ? SAVE_TEXT[status] : ''
+  const unsaved = status !== 'saved'
+  const canStep = !busy && !picking && !history.base
 
   useEffect(() => {
-    doc?.saver.update(regions)
-  }, [doc, regions])
+    doc?.saver.update(history)
+  }, [doc, history])
 
   useEffect(() => {
     if (!unsaved) return
@@ -122,26 +198,36 @@ export default function Editor() {
     return () => observer.disconnect()
   }, [])
 
+  /** 화면 좌표 (clientX, clientY)에 있는 이미지 위치를 고정하고 배율을 바꾼다. */
+  function zoomTo(value: number, clientX: number, clientY: number) {
+    const box = stage.current?.getBoundingClientRect()
+    const next = Math.min(Math.max(value, MIN_ZOOM), MAX_ZOOM)
+    if (!box || next === zoomTarget.current) return
+    zoomTarget.current = next
+    anchor.current = {
+      x: (clientX - box.left) / box.width,
+      y: (clientY - box.top) / box.height,
+      clientX,
+      clientY,
+    }
+    setZoom(next)
+  }
+
+  /** 보이는 영역의 중앙을 기준으로 배율을 바꾼다. */
+  function zoomAtCenter(value: number) {
+    const element = viewport.current
+    if (!element) return
+    const { left, top } = element.getBoundingClientRect()
+    zoomTo(value, left + element.clientWidth / 2, top + element.clientHeight / 2)
+  }
+
   const onWheel = useEffectEvent((event: WheelEvent) => {
     if (!event.ctrlKey) return
     // 브라우저 페이지 확대는 어디서든 막고, 이미지 위에서만 이미지를 확대한다.
     event.preventDefault()
-    const box = stage.current?.getBoundingClientRect()
-    if (!box || !stage.current!.contains(event.target as Node)) return
+    if (!stage.current?.contains(event.target as Node)) return
     const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1)
-    const next = Math.min(
-      Math.max(zoomTarget.current * Math.exp(-delta * ZOOM_SPEED), MIN_ZOOM),
-      MAX_ZOOM
-    )
-    if (next === zoomTarget.current) return
-    zoomTarget.current = next
-    anchor.current = {
-      x: (event.clientX - box.left) / box.width,
-      y: (event.clientY - box.top) / box.height,
-      clientX: event.clientX,
-      clientY: event.clientY,
-    }
-    setZoom(next)
+    zoomTo(zoomTarget.current * Math.exp(-delta * ZOOM_SPEED), event.clientX, event.clientY)
   })
 
   useEffect(() => {
@@ -150,7 +236,7 @@ export default function Editor() {
     return () => window.removeEventListener('wheel', listener)
   }, [])
 
-  // 커서 아래에 있던 이미지 위치가 그대로 커서 아래에 오도록 스크롤을 옮긴다.
+  // 기준점에 있던 이미지 위치가 그대로 기준점에 오도록 스크롤을 옮긴다.
   useLayoutEffect(() => {
     const point = anchor.current
     const element = viewport.current
@@ -161,19 +247,69 @@ export default function Editor() {
     element.scrollTop += box.top + point.y * box.height - point.clientY
   }, [zoom])
 
+  function step(move: typeof undo) {
+    if (!canStep || drag.current) return
+    const next = move(history)
+    setHistory(next)
+    if (!next.present.some(({ id }) => id === selectedId)) setSelectedId(null)
+  }
+
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key === 'Delete' && selectedId) removeSelected()
+    if (!event.ctrlKey || event.altKey) return
+    // 한글 입력 상태에서도 같은 자리의 키로 동작하게 code로 비교한다.
+    const isUndo = event.code === 'KeyZ' && !event.shiftKey
+    const isRedo = event.code === (event.shiftKey ? 'KeyZ' : 'KeyY')
+    if (!isUndo && !isRedo) return
+    event.preventDefault()
+    step(isUndo ? undo : redo)
+  })
+
   useEffect(() => {
-    if (!selectedId) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Delete') return
-      cancelAnimationFrame(frame.current)
-      drag.current = null
-      autoColor.current.delete(selectedId)
-      setRegions((prev) => prev.filter((region) => region.id !== selectedId))
-      setSelectedId(null)
+    const listener = (event: KeyboardEvent) => onKeyDown(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
+
+  function cancelDrag() {
+    cancelAnimationFrame(frame.current)
+    frame.current = 0
+    drag.current = null
+  }
+
+  function showDoc({ rev, history: opened, ...rest }: Opened) {
+    const { id, width, height } = rest
+    const saver = createSaver(id, rev, opened, (next) => setSaveState({ id, status: next }))
+    if (doc) {
+      doc.saver.stop()
+      URL.revokeObjectURL(doc.url)
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedId])
+    const size = Math.round(Math.max(width, height) / 100)
+    lastStyle.current = { ...lastStyle.current, size: Math.min(Math.max(size, 4), 40) }
+    cancelDrag()
+    zoomTarget.current = 1
+    anchor.current = null
+    setZoom(1)
+    setDoc({ ...rest, saver })
+    setHistory(opened)
+    setSelectedId(null)
+  }
+
+  const onRestored = useEffectEvent((opened: Opened | null) => {
+    if (opened) showDoc(opened)
+    setBusy(false)
+  })
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    loadJob(signal).then(onRestored, (error) => {
+      if (signal.aborted) return
+      setMessage(error instanceof Error ? error.message : '이전 작업을 불러오지 못했습니다.')
+      setBusy(false)
+    })
+    return () => controller.abort()
+  }, [])
 
   async function openFile(file: File | undefined, name = file?.name ?? '') {
     if (!file || busy) return
@@ -182,33 +318,22 @@ export default function Editor() {
     setMessage('')
     let openedUrl = ''
     try {
-      const { type, png, url, image } = await readSource(file)
+      const { type, animated, file: source, url, image } = await readSource(file)
       openedUrl = url
       const { naturalWidth: width, naturalHeight: height } = image
       const query = new URLSearchParams({
         name,
+        type,
         width: String(width),
         height: String(height),
       })
-      const response = await fetch(`/api/jobs?${query}`, { method: 'POST', body: png })
+      const response = await fetch(`/api/jobs?${query}`, { method: 'POST', body: source })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error)
 
-      const id: string = result.id
-      const saver = createSaver(id, (status) => setSaveState({ id, status }))
-      if (doc) URL.revokeObjectURL(doc.url)
-      const size = Math.round(Math.max(width, height) / 100)
-      lastStyle.current = { ...lastStyle.current, size: Math.min(Math.max(size, 4), 40) }
-      cancelAnimationFrame(frame.current)
-      drag.current = null
-      autoColor.current.clear()
-      zoomTarget.current = 1
-      anchor.current = null
-      setZoom(1)
-      setDoc({ id, name, type, url, image, width, height, saver })
-      setRegions([])
-      setSelectedId(null)
-      setExported(null)
+      const { id } = result
+      showDoc({ id, name, type, url, image, width, height, rev: 0, history: EMPTY_HISTORY })
+      if (animated) setMessage('첫 프레임 로드')
     } catch (error) {
       if (openedUrl) URL.revokeObjectURL(openedUrl)
       setMessage(error instanceof Error ? error.message : '이미지를 열지 못했습니다.')
@@ -236,20 +361,48 @@ export default function Editor() {
     void openFile(event.dataTransfer.files[0])
   }
 
-  function restyle(patch: Partial<Pick<Region, 'colors' | 'size' | 'seed'>>) {
+  function updateRegions(update: (regions: Region[]) => Region[]) {
+    setHistory((prev) => edit(prev, update))
+  }
+
+  function restyle(patch: Partial<Pick<Region, 'colors' | 'size'>>) {
     if (!selected) return
-    const { id, colors, size } = { ...selected, ...patch }
-    if (patch.colors) autoColor.current.delete(id)
-    lastStyle.current = { colors, size }
-    setRegions((prev) =>
-      prev.map((region) => (region.id === id ? { ...region, ...patch } : region))
+    const { id, size } = { ...selected, ...patch }
+    const changes = patch.colors ? { ...patch, auto: false } : patch
+    lastStyle.current = { colors: patch.colors ?? lastStyle.current.colors, size }
+    updateRegions((prev) =>
+      prev.map((region) => (region.id === id ? { ...region, ...changes } : region))
     )
+  }
+
+  function endSlide() {
+    // 이미지에서 끄는 중이면 그 단계를 도중에 끝내지 않는다.
+    if (!drag.current) setHistory(endStep)
+  }
+
+  /** 슬라이더를 놓을 때까지를 한 단계로 묶는다. 슬라이더 밖에서 놓아도 끝나게 window에서 듣는다. */
+  function startSlide() {
+    const controller = new AbortController()
+    const finish = () => {
+      controller.abort()
+      endSlide()
+    }
+    window.addEventListener('pointerup', finish, { signal: controller.signal })
+    window.addEventListener('pointercancel', finish, { signal: controller.signal })
+    setHistory(beginStep)
   }
 
   function addColor(value: string) {
     const hex = value.toLowerCase()
     if (!selected || selected.colors.includes(hex)) return
     restyle({ colors: [...selected.colors, hex].slice(-MAX_COLORS) })
+  }
+
+  function shuffle() {
+    if (!selected) return
+    const { id } = selected
+    const seed = newSeed()
+    setHistory((prev) => reseed(prev, id, seed))
   }
 
   async function pickColor() {
@@ -271,8 +424,11 @@ export default function Editor() {
   }
 
   function removeSelected() {
-    if (selectedId) autoColor.current.delete(selectedId)
-    setRegions((prev) => prev.filter((region) => region.id !== selectedId))
+    cancelDrag()
+    // 끌던 중에 지우면 끌기와 삭제를 한 단계로 끝낸다.
+    setHistory((prev) =>
+      endStep(edit(prev, (items) => items.filter((region) => region.id !== selectedId)))
+    )
     setSelectedId(null)
   }
 
@@ -294,7 +450,6 @@ export default function Editor() {
       link.download = `${doc.name.replace(/\.[^.]*$/, '')}-masked.${EXTENSION[blob.type] ?? 'png'}`
       link.click()
       setTimeout(() => URL.revokeObjectURL(link.href), 10000)
-      setExported(regions)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '이미지를 저장하지 못했습니다.')
     } finally {
@@ -358,8 +513,8 @@ export default function Editor() {
       h: 1,
       ...lastStyle.current,
       seed: newSeed(),
+      auto: !lastStyle.current.colors.length,
     }
-    if (!region && !dragged.colors.length) autoColor.current.add(dragged.id)
     drag.current = {
       mode: !region ? 'new' : handle ? 'resize' : 'move',
       handle,
@@ -377,6 +532,7 @@ export default function Editor() {
       const { x, y } = current.client
       if (Math.hypot(event.clientX - x, event.clientY - y) < DRAG_THRESHOLD) return
       current.active = true
+      setHistory(beginStep)
     }
     const { mode, handle, region, start } = current
     const { width, height } = doc
@@ -392,7 +548,7 @@ export default function Editor() {
 
     current.rect = rect
     setSelectedId(region.id)
-    if (!isAuto(current)) {
+    if (!region.auto) {
       applyRect(region, rect)
       return
     }
@@ -404,13 +560,9 @@ export default function Editor() {
     })
   }
 
-  function isAuto({ region }: Drag) {
-    return autoColor.current.has(region.id)
-  }
-
   function applyRect(region: Region, rect: Rect, colors?: string[]) {
     const patch = colors ? { ...rect, colors } : rect
-    setRegions((prev) =>
+    updateRegions((prev) =>
       prev.some((item) => item.id === region.id)
         ? prev.map((item) => (item.id === region.id ? { ...item, ...patch } : item))
         : [...prev, { ...region, ...patch }]
@@ -423,15 +575,10 @@ export default function Editor() {
 
   function endDrag() {
     const current = drag.current
-    cancelAnimationFrame(frame.current)
-    frame.current = 0
-    drag.current = null
-    if (!current) return
-    if (!current.active) {
-      if (current.mode === 'new') autoColor.current.delete(current.region.id)
-      return
-    }
-    if (doc && isAuto(current)) applyAuto(current, doc.image)
+    cancelDrag()
+    if (!current?.active) return
+    if (doc && current.region.auto) applyAuto(current, doc.image)
+    setHistory(endStep)
   }
 
   function place({ x, y, w, h }: Rect): CSSProperties {
@@ -446,6 +593,10 @@ export default function Editor() {
 
   return (
     <div className="editor" onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+      <header>
+        <h1>Just Simple Mosaic</h1>
+      </header>
+
       <main
         ref={viewport}
         className={panning ? 'panning' : undefined}
@@ -500,13 +651,46 @@ export default function Editor() {
             disabled={busy}
             onClick={() => fileInput.current?.click()}
           >
-            이미지 열기
+            {busy ? '불러오는 중' : '이미지 열기'}
           </button>
         )}
       </main>
 
       <aside>
-        <h1>모자이크 에디터</h1>
+        <fieldset aria-label="편집 도구">
+          <div className="row">
+            <IconButton
+              icon="undo"
+              label="실행 취소"
+              disabled={!canStep || !history.past.length}
+              onClick={() => step(undo)}
+            />
+            <IconButton
+              icon="redo"
+              label="다시 실행"
+              disabled={!canStep || !history.future.length}
+              onClick={() => step(redo)}
+            />
+            <IconButton
+              icon="zoomIn"
+              label="확대"
+              disabled={!doc || zoom >= MAX_ZOOM}
+              onClick={() => zoomAtCenter(zoomTarget.current * ZOOM_STEP)}
+            />
+            <IconButton
+              icon="zoomOut"
+              label="축소"
+              disabled={!doc || zoom <= MIN_ZOOM}
+              onClick={() => zoomAtCenter(zoomTarget.current / ZOOM_STEP)}
+            />
+            <IconButton
+              icon="zoomReset"
+              label="배율 초기화"
+              disabled={!doc || zoom === 1}
+              onClick={() => zoomAtCenter(1)}
+            />
+          </div>
+        </fieldset>
         <input
           ref={fileInput}
           type="file"
@@ -519,8 +703,14 @@ export default function Editor() {
             void openFile(file)
           }}
         />
-        <fieldset>
-          <legend>파일</legend>
+        <fieldset aria-label="파일">
+          <div className="title">
+            파일
+            <Help>
+              <div className="danger">움직이는 이미지는 지원하지 않습니다</div>
+              <div>지원 형식: PNG, JPEG, WebP, GIF, AVIF, BMP</div>
+            </Help>
+          </div>
           <div className="row">
             <button
               type="button"
@@ -585,10 +775,16 @@ export default function Editor() {
               max={MAX_SIZE}
               value={selected?.size ?? MIN_SIZE}
               onChange={(event) => restyle({ size: Number(event.target.value) })}
+              onPointerDown={startSlide}
+              onKeyDown={(event) => {
+                if (SLIDER_KEYS.test(event.key)) setHistory(beginStep)
+              }}
+              onKeyUp={endSlide}
+              onBlur={endSlide}
             />
           </label>
           <div className="row">
-            <button type="button" onClick={() => restyle({ seed: newSeed() })}>
+            <button type="button" onClick={shuffle}>
               다시 섞기
             </button>
             <button type="button" onClick={removeSelected}>
@@ -598,7 +794,8 @@ export default function Editor() {
         </fieldset>
 
         <p role="status">
-          {message || (doc && saveState?.id === doc.id ? SAVE_TEXT[saveState.status] : '')}
+          {/* 안내 문구가 떠 있어도 저장 실패는 함께 알린다. */}
+          {[message, (!message || status === 'error') && saveText].filter(Boolean).join(' ')}
         </p>
       </aside>
     </div>

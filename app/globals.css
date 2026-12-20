@@ -1,5 +1,6 @@
 :root {
   color-scheme: light dark;
+  --header: 52px;
   --bg: light-dark(#dcdcdc, #161616);
   --surface: light-dark(#e8e8e8, #1d1d1d);
   --ink: light-dark(#1c1c1c, #ededed);
@@ -7,6 +8,7 @@
   --line: light-dark(#8a8a8a, #707070);
   --hover: light-dark(#d8d8d8, #333333);
   --accent: light-dark(#0b62d6, #7db5ff);
+  --danger: light-dark(#b3261e, #ff8a80);
 }
 
 * {
@@ -32,6 +34,7 @@ body {
 
 .editor {
   display: grid;
+  grid-template-rows: auto 1fr;
   grid-template-columns: minmax(0, 1fr) 260px;
   align-items: start;
   gap: 24px;
@@ -39,9 +42,21 @@ body {
   padding: 24px;
 }
 
+/* .editor의 여백을 지우고 화면 폭을 채운다. */
+header {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  height: var(--header);
+  margin: -24px -24px 0;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
 main {
   display: flex;
-  height: calc(100dvh - 48px);
+  height: calc(100dvh - var(--header) - 48px);
   /* 선택 테두리와 핸들이 잘리지 않을 여백 */
   padding: 10px;
   overflow: auto;
@@ -148,6 +163,8 @@ main.panning * {
 aside {
   position: sticky;
   top: 24px;
+  /* 왼쪽으로 넘친 툴팁이 선택한 범위의 테두리보다 위에 오게 한다. */
+  z-index: 2;
   display: grid;
   gap: 16px;
 }
@@ -179,6 +196,22 @@ input[type='color'] {
 
 button:hover:not(:disabled) {
   background: var(--hover);
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 button:disabled,
@@ -225,6 +258,56 @@ legend {
   float: left;
   padding: 0;
   font-weight: 600;
+}
+
+/* 툴팁을 박스 너비에 맞추는 기준 */
+.title {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.help button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 13px;
+  line-height: 1;
+}
+
+[role='tooltip'] {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: max-content;
+  z-index: 2;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
+  font-size: 14px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* 버튼에서 툴팁으로 옮길 때 닫히지 않게 틈을 메운다. */
+[role='tooltip']::before {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: 8px;
+  content: '';
+}
+
+.danger {
+  color: var(--danger);
 }
 
 ul {
@@ -288,8 +371,14 @@ input[type='range'] {
 
 @media (max-width: 720px) {
   .editor {
+    grid-template-rows: auto auto 1fr;
     grid-template-columns: minmax(0, 1fr);
     padding: 16px;
+  }
+
+  header {
+    margin: -16px -16px 0;
+    padding: 0 16px;
   }
 
   aside {
