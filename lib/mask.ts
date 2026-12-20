@@ -84,11 +84,6 @@ export function createMask(pattern: Pattern) {
   return canvas
 }
 
-/** 값이 같으면 마스크 이미지도 같다. 위치는 영향을 주지 않는다. */
-export function maskKey({ w, h, colors, size, seed }: Pattern) {
-  return JSON.stringify([w, h, colors, size, seed])
-}
-
 export function toBlob(canvas: HTMLCanvasElement, type = 'image/png', quality?: number) {
   return new Promise<Blob>((resolve, reject) =>
     canvas.toBlob(

@@ -1,12 +1,9 @@
-'use client'
-
 import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type CSSProperties,
   type DragEvent,
   type MouseEvent,
@@ -26,6 +23,7 @@ import {
   undo,
   type History,
 } from '@/lib/history'
+import { createJob, readJob } from '@/lib/jobs'
 import { createMask, MAX_COLORS, newSeed, toBlob } from '@/lib/mask'
 import { detectColors } from '@/lib/palette'
 import { createSaver, type Saver, type SaveStatus } from '@/lib/saver'
@@ -44,7 +42,7 @@ interface Doc {
   saver: Saver
 }
 
-/** 열거나 복원한 작업. rev와 history는 임시 폴더에 저장되어 있는 내용이다. */
+/** 열거나 복원한 작업. rev와 history는 브라우저에 저장되어 있는 내용이다. */
 interface Opened extends Omit<Doc, 'saver'> {
   rev: number
   history: History
@@ -81,7 +79,7 @@ const SAVE_TEXT: Record<SaveStatus, string> = {
 }
 
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve))
-const noSubscribe = () => () => {}
+const hasEyeDropper = 'EyeDropper' in window
 
 const ICONS = {
   undo: 'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',
@@ -115,17 +113,14 @@ function IconButton({ icon, label, disabled, onClick }: IconButtonProps) {
   )
 }
 
-/** 임시 폴더에 있는 작업을 불러온다. 없으면 null이다. */
+/** 브라우저에 저장된 작업을 불러온다. 없으면 null이다. */
 async function loadJob(signal: AbortSignal): Promise<Opened | null> {
-  const response = await fetch('/api/jobs', { signal })
-  const { job, error } = await response.json()
-  if (!response.ok) throw new Error(error)
-  if (!job) return null
+  const stored = await readJob()
+  signal.throwIfAborted()
+  if (!stored) return null
 
-  const { id, name, type, width, height, rev, regions: present, past, future } = job
-  const source = await fetch(`/api/jobs/${id}/image`, { signal })
-  if (!source.ok) throw new Error((await source.json()).error)
-  const url = URL.createObjectURL(await source.blob())
+  const { id, name, type, width, height, rev, regions: present, past, future } = stored.job
+  const url = URL.createObjectURL(stored.image)
   try {
     const image = await decode(url)
     signal.throwIfAborted()
@@ -150,11 +145,6 @@ export default function Editor() {
   const [zoom, setZoom] = useState(1)
   const [viewWidth, setViewWidth] = useState(0)
   const [panning, setPanning] = useState(false)
-  const hasEyeDropper = useSyncExternalStore(
-    noSubscribe,
-    () => 'EyeDropper' in window,
-    () => true
-  )
 
   const fileInput = useRef<HTMLInputElement>(null)
   const viewport = useRef<HTMLElement>(null)
@@ -321,17 +311,7 @@ export default function Editor() {
       const { type, animated, file: source, url, image } = await readSource(file)
       openedUrl = url
       const { naturalWidth: width, naturalHeight: height } = image
-      const query = new URLSearchParams({
-        name,
-        type,
-        width: String(width),
-        height: String(height),
-      })
-      const response = await fetch(`/api/jobs?${query}`, { method: 'POST', body: source })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error)
-
-      const { id } = result
+      const id = await createJob({ name, type, width, height }, source)
       showDoc({ id, name, type, url, image, width, height, rev: 0, history: EMPTY_HISTORY })
       if (animated) setMessage('첫 프레임 로드')
     } catch (error) {

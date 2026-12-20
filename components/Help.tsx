@@ -1,5 +1,3 @@
-'use client'
-
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 /** 올리거나 포커스하면 잠깐, 클릭하면 닫을 때까지 내용을 보여 주는 도움말 버튼 */

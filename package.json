@@ -2,21 +2,27 @@
   "name": "mosaic-editor",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
-    "dev": "set NEXT_TELEMETRY_DISABLED=1&& next dev -H 127.0.0.1 -p 3040",
-    "lint": "eslint . && tsc --noEmit"
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "eslint app components lib vite.config.ts && tsc --noEmit"
   },
   "dependencies": {
-    "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^9.39.5",
-    "eslint-config-next": "16.5.1",
-    "typescript": "^5.9.3"
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^8.4.4",
+    "vite-plugin-singlefile": "^2.3.4"
   }
 }

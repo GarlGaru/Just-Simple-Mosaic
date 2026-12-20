@@ -1,14 +1,12 @@
-export const MAX_BYTES = 100 * 1024 * 1024
-/** 열 수 있는 형식과 임시 폴더에 저장할 때의 확장자 */
-export const EXTENSIONS: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/avif': 'avif',
-  'image/bmp': 'bmp',
-}
-export const TYPES = Object.keys(EXTENSIONS)
+/** 열 수 있는 형식 */
+export const TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
+]
 
 /** 파일 이름이 아닌 실제 내용으로 형식을 판별한다. 지원하지 않으면 null이다. */
 export function sniff(bytes: Uint8Array) {
