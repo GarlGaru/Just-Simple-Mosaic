@@ -33,7 +33,9 @@ npm run build  # dist/index.html 생성
 | 실행 취소 | `Ctrl + z` |
 | 다시 실행 | `Ctrl + Shift + z`, `Ctrl + y` |
 | 확대 / 축소 | `Ctrl + 휠` |
-| 배율 초기화 | 배율 초기화 버튼 |
+| 배율 초기화 | `Ctrl + r`  |
+| 이미지 저장 | `Ctrl + s` |
+| 결과 복사 | `Ctrl + c` |
 | 화면 이동 | 휠클릭 드래그 |
 
 전체 기능 목록은 [여기](document/features.md)에 있습니다.

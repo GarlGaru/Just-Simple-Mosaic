@@ -276,6 +276,22 @@ export default function Editor() {
     if (event.key === 'Delete' && selected) removeSelected()
     if (!event.ctrlKey || event.altKey) return
     // 한글 입력 상태에서도 같은 자리의 키로 동작하게 code로 비교한다.
+    if (!event.shiftKey && (event.code === 'KeyS' || event.code === 'KeyR')) {
+      // 브라우저의 페이지 저장과 새로고침 대신 동작한다.
+      event.preventDefault()
+      if (event.code === 'KeyR' && doc) zoomAtCenter(1)
+      if (event.code === 'KeyS' && !busy && (regions.length || cropped)) void exportImage()
+      return
+    }
+    if (event.code === 'KeyC' && !event.shiftKey) {
+      // 입력칸이나 선택한 글자는 브라우저 복사를 그대로 둔다.
+      const target = event.target as HTMLElement
+      const editing = target.closest?.('input, textarea, [contenteditable]')
+      if (editing || window.getSelection()?.toString() || !doc || busy) return
+      event.preventDefault()
+      void copyImage()
+      return
+    }
     const isUndo = event.code === 'KeyZ' && !event.shiftKey
     const isRedo = event.code === (event.shiftKey ? 'KeyZ' : 'KeyY')
     if (!isUndo && !isRedo) return
@@ -445,20 +461,40 @@ export default function Editor() {
     setSelectedId(null)
   }
 
+  /** 저장과 복사에 쓰는 결과물. 남길 범위만 그려 원본과 범위를 함께 자른다. */
+  function renderResult(image: Doc, { x, y, w, h }: Rect) {
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(image.image, -x, -y, image.width, image.height)
+    for (const region of regions)
+      if (visible(region)) ctx.drawImage(createMask(region), region.x - x, region.y - y)
+    return canvas
+  }
+
+  async function copyImage() {
+    if (!doc || !bounds) return
+    setBusy(true)
+    setMessage('')
+    try {
+      // 사용자 입력 직후에 쓰기를 시작해야 하므로 Blob은 Promise로 넘긴다.
+      const blob = toBlob(renderResult(doc, bounds))
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+      setMessage('클립보드에 복사했습니다.')
+    } catch {
+      setMessage('클립보드에 복사하지 못했습니다.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function exportImage() {
     if (!doc || !bounds) return
     setBusy(true)
     setMessage('')
     try {
-      // 남길 범위만 그려 원본과 범위를 함께 자른다.
-      const { x, y, w, h } = bounds
-      const canvas = document.createElement('canvas')
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')!
-      ctx.drawImage(doc.image, -x, -y, doc.width, doc.height)
-      for (const region of regions)
-        if (visible(region)) ctx.drawImage(createMask(region), region.x - x, region.y - y)
+      const canvas = renderResult(doc, bounds)
       const blob = await toBlob(canvas, doc.type in EXTENSION ? doc.type : 'image/png', 0.9)
 
       const link = document.createElement('a')
