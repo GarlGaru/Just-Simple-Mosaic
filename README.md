@@ -9,18 +9,9 @@
 
 모자이크 영역은 뒷배경의 텍스트를 기반으로 하지않고 랜덤으로 생성되어 복구할 수 없습니다.
 
-## 실행 방법
+## 사용하기
 
-1. [Node.js](https://nodejs.org/)를 설치합니다. (LTS 버전 권장, `npm` 포함)
-2. `run.bat`을 더블클릭합니다.
-
-## 수정과 빌드
-
-```bash
-npm install
-npm run dev    # http://127.0.0.1:3040
-npm run build  # dist/index.html 생성
-```
+https://garlgaru.github.io/Just-Simple-Mosaic/ 에서 바로 사용할 수 있습니다.
 
 ## 조작법
 
@@ -40,10 +31,18 @@ npm run build  # dist/index.html 생성
 
 전체 기능 목록은 [여기](document/features.md)에 있습니다.
 
-## 임시 저장
+## 단순 앱
 
-원본 사진과 작업 내용, 실행 취소 기록은 브라우저에 임시 저장됩니다.
-새로고침하거나 다시 열면 이어서 작업할 수 있습니다.
-현재 작업만 저장하고 새 이미지를 넣으면 이전 작업은 사라집니다.
-브라우저 데이터를 지우면 작업도 사라집니다.
-보관할 결과물은 따로 저장하세요.
+단일 html파일로 빌드되고 브라우저 안에서만 동작하는 단순한 앱입니다.
+
+가장 최근 이미지만 브라우저에 임시 저장됩니다. 새로고침해도 이어서 작업할 수 있습니다.
+
+브라우저 데이터를 지우면 사라집니다.
+
+## 개발
+
+```bash
+npm install
+npm run dev    # http://127.0.0.1:3040
+npm run build  # dist/index.html 생성
+```
