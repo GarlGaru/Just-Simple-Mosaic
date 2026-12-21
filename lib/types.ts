@@ -15,6 +15,13 @@ export interface Region extends Rect {
   auto: boolean
 }
 
+/** 되돌리기 한 단계에 담는 편집 상태 */
+export interface Scene {
+  regions: Region[]
+  /** 저장할 때 남길 범위. null이면 이미지 전체다. */
+  crop: Rect | null
+}
+
 declare global {
   interface Window {
     EyeDropper?: new () => { open(): Promise<{ sRGBHex: string }> }

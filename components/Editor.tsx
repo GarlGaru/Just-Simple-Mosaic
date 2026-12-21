@@ -12,7 +12,15 @@ import {
 import Help from '@/components/Help'
 import MaskCanvas from '@/components/MaskCanvas'
 import { pastedName } from '@/lib/format'
-import { moveRect, rectFromPoints, resizeRect, type Point } from '@/lib/geometry'
+import {
+  clampPoint,
+  intersect,
+  moveRect,
+  rectFromPoints,
+  resizeBounds,
+  resizeRect,
+  type Point,
+} from '@/lib/geometry'
 import {
   beginStep,
   edit,
@@ -48,19 +56,32 @@ interface Opened extends Omit<Doc, 'saver'> {
   history: History
 }
 
-interface Drag {
-  mode: 'new' | 'move' | 'resize'
+interface DragBase {
   handle: string
-  region: Region
   start: Point
   client: Point
   active: boolean
+}
+
+interface RegionDrag extends DragBase {
+  mode: 'new' | 'move' | 'resize'
+  region: Region
   /** 마지막으로 계산한 범위 */
   rect?: Rect
 }
 
+interface CropDrag extends DragBase {
+  mode: 'crop'
+  /** 끌기 시작할 때 남길 범위 */
+  crop: Rect
+}
+
+type Drag = RegionDrag | CropDrag
+
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 const DRAG_THRESHOLD = 4
+/** 남길 범위의 최소 길이(px) */
+const MIN_CROP = 10
 const MIN_SIZE = 2
 const MAX_SIZE = 50
 const MIN_ZOOM = 0.25
@@ -119,7 +140,8 @@ async function loadJob(signal: AbortSignal): Promise<Opened | null> {
   signal.throwIfAborted()
   if (!stored) return null
 
-  const { id, name, type, width, height, rev, regions: present, past, future } = stored.job
+  const { id, name, type, width, height, rev, regions, crop, past, future } = stored.job
+  const present = { regions, crop }
   const url = URL.createObjectURL(stored.image)
   try {
     const image = await decode(url)
@@ -158,8 +180,14 @@ export default function Editor() {
   const lastStyle = useRef({ colors: [] as string[], size: 10 })
   const frame = useRef(0)
 
-  const regions = history.present
-  const selected = regions.find((region) => region.id === selectedId)
+  const regions = history.present.regions
+  /** 저장할 때 남길 범위 */
+  const bounds = doc && (history.present.crop ?? { x: 0, y: 0, w: doc.width, h: doc.height })
+  const cropped = !!bounds && !!doc && (bounds.w < doc.width || bounds.h < doc.height)
+  /** 범위에서 남길 범위 안에 보이는 부분 */
+  const visible = (region: Rect) => (bounds ? intersect(region, bounds) : null)
+  // 남길 범위 밖으로 완전히 나간 범위는 선택할 수 없다.
+  const selected = regions.find((region) => region.id === selectedId && visible(region))
   const status = doc && saveState?.id === doc.id ? saveState.status : 'saved'
   const saveText = doc && saveState?.id === doc.id ? SAVE_TEXT[status] : ''
   const unsaved = status !== 'saved'
@@ -241,11 +269,11 @@ export default function Editor() {
     if (!canStep || drag.current) return
     const next = move(history)
     setHistory(next)
-    if (!next.present.some(({ id }) => id === selectedId)) setSelectedId(null)
+    if (!next.present.regions.some(({ id }) => id === selectedId)) setSelectedId(null)
   }
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key === 'Delete' && selectedId) removeSelected()
+    if (event.key === 'Delete' && selected) removeSelected()
     if (!event.ctrlKey || event.altKey) return
     // 한글 입력 상태에서도 같은 자리의 키로 동작하게 code로 비교한다.
     const isUndo = event.code === 'KeyZ' && !event.shiftKey
@@ -342,7 +370,7 @@ export default function Editor() {
   }
 
   function updateRegions(update: (regions: Region[]) => Region[]) {
-    setHistory((prev) => edit(prev, update))
+    setHistory((prev) => edit(prev, (scene) => ({ ...scene, regions: update(scene.regions) })))
   }
 
   function restyle(patch: Partial<Pick<Region, 'colors' | 'size'>>) {
@@ -407,22 +435,30 @@ export default function Editor() {
     cancelDrag()
     // 끌던 중에 지우면 끌기와 삭제를 한 단계로 끝낸다.
     setHistory((prev) =>
-      endStep(edit(prev, (items) => items.filter((region) => region.id !== selectedId)))
+      endStep(
+        edit(prev, (scene) => ({
+          ...scene,
+          regions: scene.regions.filter((region) => region.id !== selectedId),
+        }))
+      )
     )
     setSelectedId(null)
   }
 
   async function exportImage() {
-    if (!doc) return
+    if (!doc || !bounds) return
     setBusy(true)
     setMessage('')
     try {
+      // 남길 범위만 그려 원본과 범위를 함께 자른다.
+      const { x, y, w, h } = bounds
       const canvas = document.createElement('canvas')
-      canvas.width = doc.width
-      canvas.height = doc.height
+      canvas.width = w
+      canvas.height = h
       const ctx = canvas.getContext('2d')!
-      ctx.drawImage(doc.image, 0, 0, doc.width, doc.height)
-      for (const region of regions) ctx.drawImage(createMask(region), region.x, region.y)
+      ctx.drawImage(doc.image, -x, -y, doc.width, doc.height)
+      for (const region of regions)
+        if (visible(region)) ctx.drawImage(createMask(region), region.x - x, region.y - y)
       const blob = await toBlob(canvas, doc.type in EXTENSION ? doc.type : 'image/png', 0.9)
 
       const link = document.createElement('a')
@@ -438,11 +474,12 @@ export default function Editor() {
   }
 
   function toImagePoint(event: PointerEvent, { width, height }: Doc): Point {
+    // 이미지 밖 좌표도 그대로 둔다. 손잡이가 이미지 밖에 있어 잘라 두면 끝까지 끌 수 없다.
+    // 범위는 각 계산 함수가 이미지 안으로 제한한다.
     const box = stage.current!.getBoundingClientRect()
-    const ratio = (value: number) => Math.min(Math.max(value, 0), 1)
     return {
-      x: ratio((event.clientX - box.left) / box.width) * width,
-      y: ratio((event.clientY - box.top) / box.height) * height,
+      x: ((event.clientX - box.left) / box.width) * width,
+      y: ((event.clientY - box.top) / box.height) * height,
     }
   }
 
@@ -481,12 +518,26 @@ export default function Editor() {
   }
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (!doc || event.button !== 0 || drag.current) return
+    if (!doc || !bounds || event.button !== 0 || drag.current) return
     const target = event.target as HTMLElement
+    const point = toImagePoint(event, doc)
+    const client = { x: event.clientX, y: event.clientY }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const edge = target.dataset.crop
+    if (edge) {
+      drag.current = {
+        mode: 'crop',
+        handle: edge,
+        crop: bounds,
+        start: point,
+        client,
+        active: false,
+      }
+      return
+    }
     const id = target.closest<HTMLElement>('[data-region]')?.dataset.region
     const region = regions.find((item) => item.id === id)
     const handle = target.dataset.handle ?? ''
-    event.currentTarget.setPointerCapture(event.pointerId)
     setSelectedId(region?.id ?? null)
     const dragged = region ?? {
       id: crypto.randomUUID(),
@@ -502,32 +553,40 @@ export default function Editor() {
       mode: !region ? 'new' : handle ? 'resize' : 'move',
       handle,
       region: dragged,
-      start: toImagePoint(event, doc),
-      client: { x: event.clientX, y: event.clientY },
+      // 새 범위는 남길 범위 안에만 그린다.
+      start: region ? point : clampPoint(point, bounds),
+      client,
       active: false,
     }
   }
 
   function onPointerMove(event: PointerEvent<HTMLDivElement>) {
     const current = drag.current
-    if (!doc || !current) return
+    if (!doc || !bounds || !current) return
     if (!current.active) {
       const { x, y } = current.client
       if (Math.hypot(event.clientX - x, event.clientY - y) < DRAG_THRESHOLD) return
       current.active = true
       setHistory(beginStep)
     }
-    const { mode, handle, region, start } = current
     const { width, height } = doc
     const point = toImagePoint(event, doc)
-    const dx = point.x - start.x
-    const dy = point.y - start.y
+    const dx = point.x - current.start.x
+    const dy = point.y - current.start.y
+    if (current.mode === 'crop') {
+      const crop = resizeBounds(current.crop, current.handle, dx, dy, width, height, MIN_CROP)
+      setHistory((prev) => edit(prev, (scene) => ({ ...scene, crop })))
+      return
+    }
+    const { mode, handle, region, start } = current
     const rect: Rect =
       mode === 'new'
-        ? rectFromPoints(start, point, width, height)
+        ? rectFromPoints(start, clampPoint(point, bounds), width, height)
         : mode === 'move'
           ? moveRect(region, dx, dy, width, height)
           : resizeRect(region, handle, dx, dy, width, height)
+    // 남길 범위 밖에만 그린 새 범위는 만들지 않는다.
+    if (mode === 'new' && !visible(rect)) return
 
     current.rect = rect
     setSelectedId(region.id)
@@ -552,16 +611,54 @@ export default function Editor() {
     )
   }
 
-  function applyAuto({ region, rect }: Drag, image: HTMLImageElement) {
-    if (rect) applyRect(region, rect, detectColors(image, rect).slice(0, MAX_COLORS))
+  /** 남길 범위 안에 보이는 부분에서만 색을 뽑는다. */
+  function applyAuto({ region, rect }: RegionDrag, image: HTMLImageElement) {
+    if (!rect) return
+    const part = visible(rect)
+    if (!part) applyRect(region, rect)
+    else applyRect(region, rect, detectColors(image, part).slice(0, MAX_COLORS))
   }
 
   function endDrag() {
     const current = drag.current
     cancelDrag()
     if (!current?.active) return
-    if (doc && current.region.auto) applyAuto(current, doc.image)
+    if (doc && current.mode !== 'crop' && current.region.auto) applyAuto(current, doc.image)
     setHistory(endStep)
+  }
+
+  /** 범위 안에서 part 밖을 가린다. 조각 무늬는 범위 기준이라 밀리지 않는다. */
+  function clip(region: Rect, part: Rect): CSSProperties {
+    const top = part.y - region.y
+    const left = part.x - region.x
+    const bottom = region.y + region.h - part.y - part.h
+    const right = region.x + region.w - part.x - part.w
+    if (!top && !left && !bottom && !right) return {}
+    const percent = (value: number, length: number) => `${(value / length) * 100}%`
+    const inset = [
+      percent(top, region.h),
+      percent(right, region.w),
+      percent(bottom, region.h),
+      percent(left, region.w),
+    ]
+    return { clipPath: `inset(${inset.join(' ')})` }
+  }
+
+  /** 남길 범위 밖을 어둡게 덮는 모양 */
+  function shade({ x, y, w, h }: Rect): CSSProperties {
+    if (!doc) return {}
+    const px = (value: number) => `${(value / doc.width) * 100}%`
+    const py = (value: number) => `${(value / doc.height) * 100}%`
+    const [left, top, right, bottom] = [px(x), py(y), px(x + w), py(y + h)]
+    const hole = [
+      [left, top],
+      [right, top],
+      [right, bottom],
+      [left, bottom],
+      [left, top],
+    ]
+    const points = hole.map((point) => point.join(' ')).join(', ')
+    return { clipPath: `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${points})` }
   }
 
   function place({ x, y, w, h }: Rect): CSSProperties {
@@ -605,27 +702,45 @@ export default function Editor() {
             onPointerCancel={endDrag}
           >
             <img src={doc.url} alt={doc.name} draggable={false} />
-            {regions.map((region) => (
-              <MaskCanvas
-                key={region.id}
-                region={region}
-                style={place(region)}
-                hidden={picking && region.id === selectedId}
-              />
-            ))}
-            {regions.map((region) => (
-              <div
-                key={region.id}
-                data-region={region.id}
-                className={region.id === selectedId ? 'frame selected' : 'frame'}
-                style={place(region)}
-              >
-                {region.id === selectedId &&
-                  HANDLES.map((handle) => (
-                    <span key={handle} data-handle={handle} className={`handle ${handle}`} />
-                  ))}
+            {regions.map((region) => {
+              const part = visible(region)
+              if (!part) return null
+              return (
+                <MaskCanvas
+                  key={region.id}
+                  region={region}
+                  style={{ ...place(region), ...clip(region, part) }}
+                  hidden={picking && region.id === selectedId}
+                />
+              )
+            })}
+            {cropped && bounds && <div className="shade" style={shade(bounds)} />}
+            {regions.map((region) => {
+              const part = visible(region)
+              if (!part) return null
+              const isSelected = region.id === selected?.id
+              return (
+                <div
+                  key={region.id}
+                  data-region={region.id}
+                  className={isSelected ? 'frame selected' : 'frame'}
+                  // 선택한 범위는 크기를 조절할 수 있게 잘린 부분까지 보여 준다.
+                  style={place(isSelected ? region : part)}
+                >
+                  {isSelected &&
+                    HANDLES.map((handle) => (
+                      <span key={handle} data-handle={handle} className={`handle ${handle}`} />
+                    ))}
+                </div>
+              )
+            })}
+            {!selected && bounds && (
+              <div className="crop" style={place(bounds)}>
+                {HANDLES.map((handle) => (
+                  <span key={handle} data-crop={handle} className={`handle ${handle}`} />
+                ))}
               </div>
-            ))}
+            )}
           </div>
         ) : (
           <button
@@ -705,7 +820,7 @@ export default function Editor() {
             <button
               type="button"
               className="primary"
-              disabled={busy || !regions.length}
+              disabled={busy || (!regions.length && !cropped)}
               onClick={exportImage}
             >
               저장

@@ -41,8 +41,8 @@ export function createSaver(
     try {
       while (!stopped && latest !== saved) {
         const history = latest
-        const { past, present: regions, future } = history
-        await updateJob(jobId, { rev: ++rev, regions, past, future })
+        const { past, present, future } = history
+        await updateJob(jobId, { rev: ++rev, ...present, past, future })
         saved = history
       }
       notify('saved')

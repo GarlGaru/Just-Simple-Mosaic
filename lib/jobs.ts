@@ -1,14 +1,14 @@
 import { TYPES } from './format'
 import { EMPTY_HISTORY, MAX_STEPS } from './history'
-import type { Region } from './types'
+import type { Rect, Region, Scene } from './types'
 
 const DB_NAME = 'just-simple-mosaic'
 /** 현재 작업 하나만 담는다. 키는 'job'과 'image'다. */
 const STORE = 'current'
 
 interface Steps {
-  past: Region[][]
-  future: Region[][]
+  past: Scene[]
+  future: Scene[]
 }
 
 interface Job extends Steps {
@@ -20,6 +20,7 @@ interface Job extends Steps {
   height: number
   rev: number
   regions: Region[]
+  crop: Rect | null
 }
 
 /** 다시 시도해도 저장할 수 없는 요청 */
@@ -70,6 +71,12 @@ async function transact<T>(
 const isInt = (value: unknown, min: number, max: number): value is number =>
   Number.isInteger(value) && (value as number) >= min && (value as number) <= max
 
+const isRect = ({ x, y, w, h }: Rect, width: number, height: number) =>
+  isInt(x, 0, width - 1) &&
+  isInt(y, 0, height - 1) &&
+  isInt(w, 1, width - x) &&
+  isInt(h, 1, height - y)
+
 function parseRegions(value: unknown, width: number, height: number): Region[] {
   const invalid = () => new Error('범위 정보가 올바르지 않습니다.')
   if (!Array.isArray(value)) throw invalid()
@@ -77,10 +84,7 @@ function parseRegions(value: unknown, width: number, height: number): Region[] {
     const { id, x, y, w, h, colors, size, seed, auto } = (item ?? {}) as Region
     const valid =
       typeof id === 'string' &&
-      isInt(x, 0, width - 1) &&
-      isInt(y, 0, height - 1) &&
-      isInt(w, 1, width - x) &&
-      isInt(h, 1, height - y) &&
+      isRect({ x, y, w, h }, width, height) &&
       isInt(size, 1, 1000) &&
       isInt(seed, 0, 2 ** 32 - 1) &&
       typeof auto === 'boolean' &&
@@ -94,11 +98,26 @@ function parseRegions(value: unknown, width: number, height: number): Region[] {
   return regions
 }
 
+/** 없으면 이미지 전체를 남긴다. */
+function parseCrop(value: unknown, width: number, height: number): Rect | null {
+  if (value == null) return null
+  const { x, y, w, h } = value as Rect
+  if (!isRect({ x, y, w, h }, width, height)) throw new Error('자를 범위 정보가 올바르지 않습니다.')
+  return { x, y, w, h }
+}
+
+/** 범위 목록만 있는 단계는 이미지 전체를 남긴다. */
+function parseScene(value: unknown, width: number, height: number): Scene {
+  if (Array.isArray(value)) return { regions: parseRegions(value, width, height), crop: null }
+  const { regions, crop } = (value ?? {}) as Partial<Scene>
+  return { regions: parseRegions(regions, width, height), crop: parseCrop(crop, width, height) }
+}
+
 /** 기록이 깨졌으면 빈 기록을 돌려준다. */
 function parseSteps({ past, future }: Partial<Job>, width: number, height: number): Steps {
   try {
     if (Array.isArray(past) && Array.isArray(future) && past.length + future.length <= MAX_STEPS) {
-      const parse = (regions: unknown) => parseRegions(regions, width, height)
+      const parse = (scene: unknown) => parseScene(scene, width, height)
       return { past: past.map(parse), future: future.map(parse) }
     }
   } catch {
@@ -108,7 +127,7 @@ function parseSteps({ past, future }: Partial<Job>, width: number, height: numbe
 }
 
 function parseJob(value: Partial<Job>): Job {
-  const { id, name, type, width, height, rev, regions } = value
+  const { id, name, type, width, height, rev, regions, crop } = value
   if (
     typeof id !== 'string' ||
     typeof name !== 'string' ||
@@ -127,6 +146,7 @@ function parseJob(value: Partial<Job>): Job {
     height,
     rev,
     regions: parseRegions(regions, width, height),
+    crop: parseCrop(crop, width, height),
     ...parseSteps(value, width, height),
   }
 }
@@ -136,7 +156,15 @@ export async function createJob(
   info: Pick<Job, 'name' | 'type' | 'width' | 'height'>,
   image: Blob
 ) {
-  const job: Job = { ...info, id: crypto.randomUUID(), rev: 0, regions: [], past: [], future: [] }
+  const job: Job = {
+    ...info,
+    id: crypto.randomUUID(),
+    rev: 0,
+    regions: [],
+    crop: null,
+    past: [],
+    future: [],
+  }
   try {
     await transact('readwrite', async (store) => {
       store.clear()
@@ -169,8 +197,8 @@ export async function readJob() {
   return { job, image }
 }
 
-/** 범위와 기록을 저장한다. 다른 탭이 새 작업을 열었거나 더 새로운 내용을 저장했으면 거부한다. */
-export function updateJob(id: string, changes: Pick<Job, 'rev' | 'regions' | 'past' | 'future'>) {
+/** 범위, 자를 범위와 기록을 저장한다. 다른 탭이 새 작업을 열었거나 더 새로운 내용을 저장했으면 거부한다. */
+export function updateJob(id: string, changes: Pick<Job, 'rev' | 'regions' | 'crop' | 'past' | 'future'>) {
   return transact('readwrite', async (store) => {
     const job: Job | undefined = await wait(store.get('job'))
     if (job?.id !== id) throw new RejectedError('저장할 작업을 찾을 수 없습니다.')

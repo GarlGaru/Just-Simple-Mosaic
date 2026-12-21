@@ -45,3 +45,49 @@ export function resizeRect(
   const [y, h] = span(edge(rect.y, 'n', dy), edge(rect.y + rect.h, 's', dy), height)
   return { x, y, w, h }
 }
+
+/** 겹치는 부분. 겹치지 않으면 null이다. */
+export function intersect(a: Rect, b: Rect): Rect | null {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const w = Math.min(a.x + a.w, b.x + b.w) - x
+  const h = Math.min(a.y + a.h, b.y + b.h) - y
+  return w > 0 && h > 0 ? { x, y, w, h } : null
+}
+
+export function clampPoint({ x, y }: Point, rect: Rect): Point {
+  return { x: clamp(x, rect.x, rect.x + rect.w), y: clamp(y, rect.y, rect.y + rect.h) }
+}
+
+/** 변이 반대쪽 변을 넘지 않게 옮긴다. 길이는 최소 min px이다. */
+function edges(
+  start: number,
+  end: number,
+  limit: number,
+  move: string,
+  delta: number,
+  min: number
+): [start: number, length: number] {
+  const gap = Math.min(min, limit)
+  const step = Math.round(delta)
+  if (move === 'start') start = clamp(start + step, 0, end - gap)
+  if (move === 'end') end = clamp(end + step, start + gap, limit)
+  return [start, end - start]
+}
+
+/** resizeRect와 같지만 변이 뒤집히지 않는다. */
+export function resizeBounds(
+  rect: Rect,
+  handle: string,
+  dx: number,
+  dy: number,
+  width: number,
+  height: number,
+  min: number
+): Rect {
+  const side = (start: string, end: string) =>
+    handle.includes(start) ? 'start' : handle.includes(end) ? 'end' : ''
+  const [x, w] = edges(rect.x, rect.x + rect.w, width, side('w', 'e'), dx, min)
+  const [y, h] = edges(rect.y, rect.y + rect.h, height, side('n', 's'), dy, min)
+  return { x, y, w, h }
+}
