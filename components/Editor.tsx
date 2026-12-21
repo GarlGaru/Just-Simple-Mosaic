@@ -213,9 +213,9 @@ export default function Editor() {
 
   const onWheel = useEffectEvent((event: WheelEvent) => {
     if (!event.ctrlKey) return
-    // 브라우저 페이지 확대는 어디서든 막고, 이미지 위에서만 이미지를 확대한다.
+    // 브라우저 페이지 확대는 어디서든 막고, 편집 화면(main) 위에서만 이미지를 확대한다.
     event.preventDefault()
-    if (!stage.current?.contains(event.target as Node)) return
+    if (!viewport.current?.contains(event.target as Node)) return
     const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1)
     zoomTo(zoomTarget.current * Math.exp(-delta * ZOOM_SPEED), event.clientX, event.clientY)
   })
@@ -447,6 +447,9 @@ export default function Editor() {
   }
 
   function startPan(event: PointerEvent<HTMLElement>) {
+    // 이미지 밖의 편집 화면을 눌러도 선택을 푼다. 이미지 안은 onPointerDown이 처리한다.
+    const outside = !stage.current?.contains(event.target as Node)
+    if (event.button === 0 && outside && !drag.current) setSelectedId(null)
     if (event.button !== 1 || pan.current) return
     event.preventDefault()
     const element = event.currentTarget
